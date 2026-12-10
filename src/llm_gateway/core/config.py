@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -13,6 +13,23 @@ class Settings(BaseSettings):
     and the local .env file.
     """
 
+    # Redis configuration
+    redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+    redis_max_connections: int = 20
+    redis_socket_connect_timeout: float = 2.0
+    redis_socket_timeout: float = 2.0
+    # Circuit breaker configuration
+    circuit_breaker_failure_threshold: int = Field(
+        default=3,
+        ge=1,
+        le=100,
+    )
+
+    circuit_breaker_cooldown_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        le=3600,
+    )
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -24,7 +41,8 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     environment: str = "development"
     debug: bool = True
-
+    # Gateway API-key security
+    api_key_pepper: SecretStr | None = None
     # PostgreSQL configuration
     postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
