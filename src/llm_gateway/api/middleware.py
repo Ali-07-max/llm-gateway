@@ -1,4 +1,4 @@
-"""HTTP request correlation middleware."""
+"""HTTP request correlation and Prometheus instrumentation middleware."""
 
 import logging
 import time
@@ -6,14 +6,26 @@ import uuid
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from llm_gateway.observability.metrics import (
+    GatewayMetrics,
+)
+from llm_gateway.observability.metrics import (
+    metrics as default_metrics,
+)
+
 logger = logging.getLogger("llm_gateway.access")
 
 
 class RequestContextMiddleware:
-    """Generate and propagate a unique ID for every HTTP request."""
+    """Correlate HTTP requests and record HTTP metrics."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        gateway_metrics: GatewayMetrics | None = None,
+    ) -> None:
         self.app = app
+        self.metrics = gateway_metrics or default_metrics
 
     async def __call__(
         self,
@@ -31,8 +43,17 @@ class RequestContextMiddleware:
         scope.setdefault("state", {})["trace_id"] = trace_id
         scope["state"]["request_id"] = request_id
 
+        path = scope["path"]
+        method = scope["method"]
+        is_metrics_request = path == "/metrics"
+
         started_at = time.perf_counter()
         status_code = 500
+
+        if not is_metrics_request:
+            self.metrics.http_requests_in_progress.labels(
+                method=method,
+            ).inc()
 
         async def send_with_request_id(message):
             nonlocal status_code
@@ -68,26 +89,50 @@ class RequestContextMiddleware:
                 extra={
                     "event": "request_exception",
                     "request_id": request_id,
-                    "method": scope["method"],
-                    "path": scope["path"],
+                    "method": method,
+                    "path": path,
                     "status_code": 500,
                 },
             )
             raise
 
         finally:
-            duration_ms = max(
-                0,
-                int((time.perf_counter() - started_at) * 1000),
+            duration_seconds = max(
+                0.0,
+                time.perf_counter() - started_at,
             )
+            duration_ms = int(duration_seconds * 1000)
+
+            if not is_metrics_request:
+                route_object = scope.get("route")
+                route = getattr(
+                    route_object,
+                    "path",
+                    "unmatched",
+                )
+
+                self.metrics.http_requests_total.labels(
+                    method=method,
+                    route=route,
+                    status_code=str(status_code),
+                ).inc()
+
+                self.metrics.http_request_duration_seconds.labels(
+                    method=method,
+                    route=route,
+                ).observe(duration_seconds)
+
+                self.metrics.http_requests_in_progress.labels(
+                    method=method,
+                ).dec()
 
             logger.info(
                 "HTTP request completed",
                 extra={
                     "event": "http_request_completed",
                     "request_id": request_id,
-                    "method": scope["method"],
-                    "path": scope["path"],
+                    "method": method,
+                    "path": path,
                     "status_code": status_code,
                     "duration_ms": duration_ms,
                 },

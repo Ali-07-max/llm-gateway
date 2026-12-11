@@ -9,10 +9,14 @@ from llm_gateway.api.router import api_router
 from llm_gateway.core.config import get_settings
 from llm_gateway.core.logging import configure_logging
 from llm_gateway.infrastructure.redis import create_redis_client
+from llm_gateway.observability.metrics import GatewayMetrics
+from llm_gateway.observability.metrics import metrics as default_metrics
 from llm_gateway.providers import create_default_registry
 
 
-def create_app() -> FastAPI:
+def create_app(
+    gateway_metrics: GatewayMetrics | None = None,
+) -> FastAPI:
     """Create and configure the LLM Gateway application."""
 
     settings = get_settings()
@@ -42,6 +46,15 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Initialize observability services.
+    app.state.metrics = gateway_metrics or default_metrics
+
+    # Register request correlation and HTTP instrumentation.
+    app.add_middleware(
+        RequestContextMiddleware,
+        gateway_metrics=app.state.metrics,
+    )
+
     # Initialize shared application services.
     app.state.provider_registry = create_default_registry()
 
@@ -61,4 +74,3 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
-app.add_middleware(RequestContextMiddleware)
